@@ -61,15 +61,21 @@ const Doctor = (() => {
       start.push(i)
       values.push(reference[i])
     }
+    // Center the probe set. The signal mean then cancels in the dot product,
+    // but its energy still needs the DC contribution removed at every lag.
+    const dc = mean(values)
+    for (let k = 0; k < values.length; ++k) values[k] -= dc
     let best = -1, lag = 0
     for (let d = -limit; d <= limit; d++) {
-      let dot = 0, norm = 0
+      let dot = 0, norm = 0, sum = 0
       for (let k = 0; k < start.length; ++k) {
         const y = signal[start[k] + d]
         dot += values[k] * y
         norm += y * y
+        sum += y
       }
-      const score = norm ? Math.abs(dot) / Math.sqrt(norm) : 0
+      norm -= sum * sum / start.length
+      const score = norm > 0 ? Math.abs(dot) / Math.sqrt(norm) : 0
       if (score > best || (score === best && Math.abs(d) < Math.abs(lag))) {
         best = score
         lag = d
@@ -77,6 +83,12 @@ const Doctor = (() => {
     }
     if (Math.abs(lag) === limit) throw Error(label + ' is at the alignment limit. Trim the leading silence.')
     return lag
+  }
+
+  function mean(samples) {
+    let sum = 0
+    for (let j = 0; j < samples.length; ++j) sum += samples[j]
+    return sum / samples.length
   }
 
   function analyze(takes) {
@@ -89,24 +101,28 @@ const Doctor = (() => {
     const count = Math.min(...tracks.map(t => t.samples.length))
     if (tracks.some(t => t.samples.length - count > rate * .2))
       throw Error('Use the same start and end markers on every track.')
-    const ref = takes.gear.samples
-    const offsets = tracks.map((t, i) => i ? findLag(ref, t.samples, rate, count, keys[i]) : 0)
+    const offsets = tracks.map((t, i) => i ? findLag(takes.gear.samples, t.samples, rate, count, keys[i]) : 0)
     const start = -Math.min(...offsets)
     const end = Math.min(...tracks.map((t, i) => t.samples.length - offsets[i]))
     const length = end - start
+    // Use one mean per aligned overlap so neither windowing nor audition
+    // changes the residual. Keep the original buffers for clipping checks.
+    const ref = takes.gear.samples.subarray(start, end)
+    const refMean = mean(ref)
     const notes = []
     let refEnergy
     const audio = tracks.map((t, i) => {
       const samples = t.samples.subarray(start + offsets[i], end + offsets[i])
-      let energy = 0, dot = 0, peak = 0, sum = 0
+      const dc = i ? mean(samples) : refMean
+      let energy = 0, dot = 0, peak = 0, rawPeak = 0
       for (let j = 0; j < length; j++) {
-        const x = samples[j], y = ref[start + j]
+        const x = samples[j] - dc, y = ref[j] - refMean
         energy += x * x
         dot += x * y
         peak = Math.max(peak, Math.abs(x))
-        sum += x
+        rawPeak = Math.max(rawPeak, Math.abs(samples[j]))
       }
-      if (energy / length - (sum / length) ** 2 < 1e-10)
+      if (energy / length < 1e-10)
         throw Error(keys[i] + ' is too quiet. Check the export.')
       if (i === 0) refEnergy = energy
       const similarity = dot / Math.sqrt(energy * refEnergy)
@@ -114,10 +130,10 @@ const Doctor = (() => {
         throw Error('The gear takes are identical after matching. Reamp the same DI twice.')
       if (similarity < -0.5) throw Error(keys[i] + ' appears polarity inverted. Check the signal path.')
       if (similarity < .55) throw Error('Cannot align ' + keys[i] + '. Check the same DI, clock and start markers.')
-      if (peak >= .999) notes.push(keys[i] + ' reaches full scale. Check for clipping.')
+      if (rawPeak >= .999) notes.push(keys[i] + ' reaches full scale. Check for clipping.')
       const gain = Math.sqrt(refEnergy / energy)
       if (Math.abs(db(gain * gain)) > 6) notes.push(keys[i] + ' needs over 6 dB of trim. Check input levels.')
-      return { samples, gain, peak, offset: offsets[i], similarity }
+      return { samples, dc, gain, peak, offset: offsets[i], similarity }
     })
     // Both models use the exact same reference, repeat, trims and time range.
     return keys.slice(2).map((label, i) => measure(label, [audio[0], audio[1], audio[i + 2]],
@@ -133,10 +149,10 @@ const Doctor = (() => {
       i = Math.min(i, length - span)
       let signal = 0, baseline = 0, error = 0
       for (let j = i; j < i + span; ++j) {
-        const r = gear.samples[j]
+        const r = gear.samples[j] - gear.dc
         signal += r * r
-        baseline += (repeat.samples[j] * repeat.gain - r) ** 2
-        error += (model.samples[j] * model.gain - r) ** 2
+        baseline += ((repeat.samples[j] - repeat.dc) * repeat.gain - r) ** 2
+        error += ((model.samples[j] - model.dc) * model.gain - r) ** 2
       }
       // Ignore pauses, where dividing by a very small reference is misleading.
       const active = signal / span >= Math.max(1e-8, refEnergy / length * .001)
@@ -165,8 +181,8 @@ const Doctor = (() => {
     const n = Math.min(rate * 2, length)
     const begin = Math.max(0, Math.min(length - n, window.i - (n - span) / 2))
     const scale = Math.min(.25, .6 / Math.max(...audio.map(t => t.peak * t.gain)))
-    return audio.map(({samples, gain}) => Float32Array.from(samples.subarray(begin, begin + n),
-      (x, j) => x * scale * gain * Math.min(1, j / (.01 * rate), (n - 1 - j) / (.01 * rate))))
+    return audio.map(({samples, dc, gain}) => Float32Array.from(samples.subarray(begin, begin + n),
+      (x, j) => (x - dc) * scale * gain * Math.min(1, j / (.01 * rate), (n - 1 - j) / (.01 * rate))))
   }
 
   return { readWav, maxBytes, analyze, loop, db }

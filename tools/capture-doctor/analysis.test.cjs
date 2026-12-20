@@ -128,3 +128,33 @@ test('high level, large trim and a variable repeat are reported independently', 
   assert.ok(r.notes.some(s => s.includes('vary a lot')))
   assert.equal(r.picks.length, 0)
 })
+
+test('a 0.001 bias on a 0.1 RMS render leaves a matched loop and no flagged windows', () => {
+  const data = fixture()
+  data.Full.samples = data.Full.samples.map(x => x + .001)
+  const [r] = analyze({ ...data, Lite: null })
+  assert.equal(r.audio[2].offset, 512)
+  assert.ok(r.windows.every(w => !w.flag && w.residual < -110), String(r.windows[0].residual))
+  assert.ok(Math.abs(r.audio[2].gain - 2) < 1e-6)
+  const [gear, , model] = loop(r, r.windows[2])
+  assert.ok(model.every((x,j) => Math.abs(x - gear[j]) < 1e-7))
+})
+
+test('a shared recording bias cannot make unrelated takes pass alignment', () => {
+  const data = fixture()
+  data.gear.samples = data.gear.samples.map(x => x + .5)
+  data.repeat.samples = data.repeat.samples.map(x => x + .5)
+  data.Full.samples = data.Full.samples.map((_,i) => .5 + .13 * Math.sin(i * .08))
+  assert.throws(() => analyze({ ...data, Lite: null }), /Cannot align Full/)
+})
+
+test('different DC offsets preserve real errors, delay estimates and original peak warnings', () => {
+  const data = fixture()
+  for (const [k, bias] of Object.entries({ gear: .4, repeat: -.5, Lite: .15, Full: .9 }))
+    data[k].samples = data[k].samples.map(x => x + bias)
+  const [lite,full] = analyze(data)
+  assert.deepEqual(lite.audio.map(t => t.offset), [0,316,-132])
+  assert.ok(Math.abs((lite.picks[0].i + lite.start) / lite.rate - 2) < .01)
+  assert.equal(full.picks.length, 0)
+  assert.ok(full.notes.some(s => s.includes('Full reaches full scale')))
+})
