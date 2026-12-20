@@ -1,0 +1,130 @@
+'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { readWav, analyze, loop } = require('./analysis.js')
+
+function wav(bits, floating = false, extended = false) {
+  const size = extended ? 68 : 44
+  const buffer = new ArrayBuffer(size + 48000 * bits / 8)
+  const b = Buffer.from(buffer)
+  b.write('RIFF')
+  b.writeUInt32LE(buffer.byteLength - 8, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(extended ? 40 : 16, 16)
+  b.writeUInt16LE(extended ? 65534 : floating ? 3 : 1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(48000, 24)
+  b.writeUInt32LE(48000 * bits / 8, 28)
+  b.writeUInt16LE(bits / 8, 32)
+  b.writeUInt16LE(bits, 34)
+  if (extended) {
+    b.writeUInt16LE(22, 36)
+    b.writeUInt16LE(bits, 38)
+    b.writeUInt32LE(floating ? 3 : 1, 44)
+    b.set([0,0,16,0,128,0,0,170,0,56,155,113], 48)
+  }
+  b.write('data', size - 8)
+  b.writeUInt32LE(buffer.byteLength - size, size - 4)
+  if (floating) b.writeFloatLE(-.75, size)
+  else b.writeIntLE(-.75 * 2 ** (bits - 1), size, bits / 8)
+  return buffer
+}
+
+test('reads PCM including signed 24-bit and float, classic and extensible', () => {
+  for (const ext of [true,false]) {
+    for (const bits of [16,24,32]) {
+      const t = readWav(wav(bits, false, ext))
+      assert.equal(t.rate, 48000)
+      assert.equal(t.samples.length, 48000)
+      assert.equal(t.samples[0], -.75)
+    }
+    assert.equal(readWav(wav(32, true, ext)).samples[0], -.75)
+  }
+})
+
+test('rejects compressed, stereo, invalid sizes and non-finite floats', () => {
+  for (const [offset, value] of [[22,2],[20,6],[24,3],[40,222222]]) {
+    const data = wav(16)
+    Buffer.from(data).writeUInt32LE(value, offset)
+    assert.throws(() => readWav(data))
+  }
+  const bad = wav(32, true)
+  Buffer.from(bad).writeFloatLE(NaN, 44)
+  assert.throws(() => readWav(bad), /Invalid/)
+  assert.throws(() => readWav(wav(24).slice(0, -1)), /truncated/)
+  assert.throws(() => readWav(new ArrayBuffer(16)), /WAV/)
+})
+
+function fixture(rate = 48000) {
+  let seed = 41
+  const noise = () => ((seed = (1664525 * seed + 1013904223) >>> 0) / 4294967296 - .5)
+  const gear = Float32Array.from({ length: 4 * rate }, (_, i) =>
+    .21 * Math.sin(i * .05) + .17 * Math.sin(i * .13) + .22 * noise())
+  const track = (lag, gain, error) => ({ rate, samples: Float32Array.from(gear, (_,i) =>
+    gain * ((gear[i - lag] || 0) + error(i - lag))) })
+  return { gear: { rate, samples: gear },
+    repeat: track(316, .8, () => noise() * .004),
+    Lite: track(-132, 1.4, i => i >= rate * 2 && i < rate * 2.5 ? noise() * .15 : 0),
+    Full: track(512, .5, () => 0) }
+}
+
+test('integer delays and one global gain per track, same comparison window across tiers', () => {
+  for (const rate of [44100,48000,96000]) {
+    const [lite,full] = analyze(fixture(rate))
+    assert.deepEqual(lite.audio.map(t => t.offset), [0,316,-132])
+    assert.equal(full.audio[2].offset, 512)
+    assert.equal(lite.start, 132)
+    assert.equal(lite.length, 4 * rate - 644)
+    assert.equal(lite.length, full.length)
+    assert.equal(lite.audio[1], full.audio[1])
+    assert.ok(Math.abs(lite.audio[1].gain - 1.25) < .001)
+    assert.equal(full.audio[2].gain, 2)
+    assert.ok(Math.abs((lite.picks[0].i + lite.start) / rate - 2) < .01)
+    assert.deepEqual(full.picks, [])
+    assert.ok(full.windows.every(w => w.residual === -120))
+  }
+})
+
+test('an error that stays within repeat variability is not flagged', () => {
+  const t = fixture()
+  const [r] = analyze({ ...t, Lite: t.repeat, Full: null })
+  assert.equal(r.label, 'Lite')
+  assert.deepEqual(r.picks, [])
+})
+
+test('full alone works and loop uses the same content, headroom and edge taper on every path', () => {
+  const [r] = analyze({ ...fixture(), Lite: null })
+  assert.equal(r.label, 'Full')
+  const excerpt = loop(r, r.windows.at(-1))
+  assert.deepEqual(excerpt[0], excerpt[2])
+  for (const signal of excerpt) {
+    assert.equal(signal.length, 96000)
+    assert.ok(signal[0] === 0 && signal.at(-1) === 0)
+    assert.ok(signal.every(x => Math.abs(x) <= .600001))
+  }
+})
+
+test('stale or invalid comparisons are rejected', () => {
+  const data = fixture()
+  assert.throws(() => analyze({}), /Choose/)
+  assert.throws(() => analyze({ ...data, repeat: data.gear }), /identical/)
+  assert.throws(() => analyze({ ...data, repeat: { ...data.gear, samples: data.gear.samples.map(x => x * .25) } }), /identical/)
+  assert.throws(() => analyze({ ...data, Full: {rate:44100} }), /sample rate/)
+  const replace = samples => analyze({ ...data, Lite: { rate:48000, samples } })
+  assert.throws(() => replace(new Float32Array(40000)), /markers/)
+  assert.throws(() => replace(data.gear.samples.map(x => -x)), /polarity/)
+  assert.throws(() => replace(data.gear.samples.map(() => .25)), /quiet/)
+  assert.throws(() => replace(data.gear.samples.map((_,i) => Math.sin(i * .08))), /Cannot align/)
+  assert.throws(() => replace(data.gear.samples.map((_,i,a) => a[i - 4800] || 0)), /alignment limit/)
+})
+
+test('high level, large trim and a variable repeat are reported independently', () => {
+  const data = fixture()
+  data.repeat.samples = data.repeat.samples.map((x, i) => x + .08 * Math.sin(i * .031))
+  data.Full.samples = data.Full.samples.map(x => x * 7)
+  const [,r] = analyze(data)
+  assert.ok(r.notes.some(s => s.includes('Full reaches full scale')))
+  assert.ok(r.notes.some(s => s.includes('Full needs over 6 dB')))
+  assert.ok(r.notes.some(s => s.includes('vary a lot')))
+  assert.equal(r.picks.length, 0)
+})

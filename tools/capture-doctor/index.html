@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Capture Doctor · Neural Amp Modeler</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="analysis.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <div><svg aria-hidden="true" width="35" height="27" viewBox="0 0 35 27">
+      <path d="M1 14h6l4-9 5 18 5-21 5 18 3-6h5" fill="none" stroke="currentColor" stroke-width="2.7"/>
+    </svg> Neural Amp Modeler</div>
+    <span>Offline · Files stay here</span>
+  </header>
+  <main>
+    <div class="row heading">
+      <div>
+        <h1>Capture Doctor</h1>
+        <p>Find the notes where your model differs more than two passes through your rig.</p>
+      </div>
+      <button id="demo">Try a demo</button>
+    </div>
+    <form id="form">
+      <div id="slots"></div>
+      <div class="row controls">
+        <p id="guide">Reamp the same DI twice, then render it through Lite or Full. Use 1–60 second mono WAVs.</p>
+        <button id="analyze" type="submit" class="primary" disabled>Compare takes</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="results" hidden aria-labelledby="review">
+      <div class="row">
+        <h2 id="review">Passage review</h2>
+        <div id="tiers" class="segments" role="group" aria-label="Model"></div>
+      </div>
+      <p id="warning"></p>
+      <div class="grid">
+        <div>
+          <div class="row chartlabel">
+            <h3>Difference from gear</h3>
+            <div class="legend"><span>Repeat</span><span id="label"></span></div>
+          </div>
+          <canvas id="chart" role="img" aria-label="Model error and gear repeat error by time"></canvas>
+          <div id="axis" class="row"></div>
+          <div class="row markers">
+            <h3 id="markers">Check first</h3>
+            <div id="picks" class="segments" role="group" aria-label="Passages to check first"></div>
+          </div>
+          <label for="position">Browse half-second windows</label>
+          <input type="range" min="0" value="0" step="1" id="position">
+        </div>
+        <section class="deck" aria-labelledby="listen">
+          <div class="row"><h3 id="listen">Blind listen</h3><span id="range"></span></div>
+          <p id="difference"></p>
+          <div class="segments" id="sources" role="group" aria-label="Listening source">
+            <button type="button" aria-pressed="true">Gear</button>
+            <button type="button" aria-pressed="false">A</button>
+            <button type="button" aria-pressed="false">B</button>
+          </div>
+          <div class="row actions">
+            <button id="play" class="primary">Play loop</button>
+            <button id="reveal">Reveal</button>
+          </div>
+          <p id="key" aria-live="polite"></p>
+        </section>
+      </div>
+      <details>
+        <summary>Alignment and playback levels</summary>
+        <p id="stats"></p>
+      </details>
+    </section>
+    <details>
+      <summary>Recording tips and limits</summary>
+      <p>Choose a riff you kept out of training. Include quiet notes and hard attacks.
+        Use identical settings, cabinet, signal path and clock on both gear passes.
+        Render that same DI through each model without extra effects. Keep offsets below 100 ms.</p>
+      <p>The tool removes a fixed delay and matches whole-take RMS levels.
+        The timeline shows the error energy relative to the gear signal in dB. Higher means more difference.
+        A window is flagged if the model error exceeds the repeat by 3 dB and rises above −45 dB.
+        Noisy or drifting takes can mislead this test. Use your ears before deciding to recapture.</p>
+      <p>The loop includes up to two seconds around the selected half-second window.
+        Switch between Gear, A and B during playback. Reveal identifies the second rig pass and the model.
+        Choosing a different passage or model shuffles A and B again.</p>
+      <p>Use 16, 24 or 32-bit PCM, or 32-bit float WAVs. All files must have the same sample rate
+        at 44.1, 48, 88.2 or 96 kHz. Each file can be up to 24 MiB.</p>
+    </details>
+  </main>
+</body>
+</html>
