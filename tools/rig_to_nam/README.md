@@ -23,9 +23,9 @@ If the fit passes, start with a fresh, empty rig at low volume and load `Rig.nam
 python tools/rig_to_nam/distill.py ../tone3000-plugin/test/files/a2-amp-test.nam ../tone3000-plugin/test/files/a2-am-test-2.nam ../tone3000-plugin/test/files/cab-ir-test.wav --between-db -24 --steps 35000 --cuda-graph -o Duo.nam --proof Compare
 ```
 
-- Supply one to eight stages. The last may be a mono 48 kHz cab WAV. The tool uses raw NAM levels and applies the same attenuation between every pair of NAM stages. It attenuates the cab by the inverse of its energy norm, bounded between âˆ’48 dB and unity. It applies no other level correction or trimming.
+- Supply one to eight stages. The last may be a mono 48 kHz cab WAV. The tool uses raw NAM levels and applies the same attenuation between every pair of NAM stages. It attenuates the cab by the inverse of its energy norm, bounded between −48 dB and unity. It applies no other level correction or trimming.
 - Use standard 48 kHz A2 models in NAM file version 0.7.0. With a Lite/Full container it plays Full and starts the fit from Lite. Standalone A2 WaveNets also work. At least one capture must supply Lite weights.
-- An optional `--di dry.wav` replaces the synthetic plucks and double stops with your playing. Use 4â€“120 seconds of mono 48 kHz audio, with varied picking throughout. Avoid repeating a loop across the training and listening sections.
+- An optional `--di dry.wav` replaces the synthetic plucks and double stops with your playing. Use 4–120 seconds of mono 48 kHz audio, with varied picking throughout. Avoid repeating a loop across the training and listening sections.
 - Only short cabinet responses are supported. The tool refuses stereo, IRs over two seconds and IRs with more than 0.01% of their energy after tap 4,096. Delay, reverb, modulation, pitch processing, automation and parallel routing cannot be passed as stages.
 
 **Mix export.** Use a T3K mix v1 file in place of the stage list. This plays the embedded captures in order and uses the raw impulse, without the monitor trim. The result can be much louder than the mix preview. The same mono and duration restrictions apply. Only the v1 stage fields `type`, `name` and `data` are supported. Extra fields such as bypass, gain or tier stop the export. Embedded names are never opened as paths.
@@ -36,7 +36,7 @@ python tools/rig_to_nam/distill.py Winner.mix.json -o Winner.nam --proof Auditio
 
 **Printed reference.** To reproduce the measured output of a saved preset, use a matched dry recording and its exact processed version. That recording includes the processor's applied levels, EQ and cab. Both files must have the same length and start on the same sample. Only the seed's Lite weights are used. The tool cannot infer or validate the effects inside a recording. Exclude long tails, timed effects, latency offsets and moving controls before printing.
 
-If you have the optional RigBudget tool, its `--print-only` mode creates the three files below. Use 4â€“120 seconds of mono 48 kHz audio and a supported static preset with at least one active A2 Lite or Lite + Full capture. Keep dry and processed files in the indicated roles. Swapping them trains the reverse mapping.
+If you have the optional RigBudget tool, its `--print-only` mode creates the three files below. Use 4–120 seconds of mono 48 kHz audio and a supported static preset with at least one active A2 Lite or Lite + Full capture. Keep dry and processed files in the indicated roles. Swapping them trains the reverse mapping.
 
 ```sh
 RigBudget --print-only "My rig.t3kpreset" riff.wav Training

@@ -35,6 +35,14 @@ class TestRigToNam(unittest.TestCase):
             raise FileNotFoundError("Set T3K_FIXTURES to the plugin test/files directory. See README.md.")
         torch.set_num_threads(2)
 
+    def test_frozen_scale_survives_float_rounding(self):
+        doc = load()[0]
+        doc["weights"][-1] = -1e-12
+        model = json.loads(export(doc, Net(doc).weights(), "Boundary"))
+        self.assertEqual(validate(model), 3)
+        self.assertEqual(model["config"]["head_scale"], -1e-12)
+        self.assertEqual(model["weights"][-1], -1e-12)
+
     def test_roundtrip_and_context(self):
         for doc, count in zip(load(), (1871, 12146), strict=True):
             net = Net(doc)

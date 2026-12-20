@@ -233,6 +233,9 @@ def teacher(stages, x, between_db=0.0):
 
 def export(seed, weights, name):
     """Emit a standalone model, without the parent recording's calibration metadata."""
+    # The output scale is frozen. Float32 rounding at the minimum accepted
+    # scale must not turn a valid seed into an unreadable model.
+    weights = [*weights[:-1], seed["weights"][-1]]
     conf = dict(seed["config"], head_scale=weights[-1])
     return json.dumps(dict(version=VERSION, architecture="WaveNet", metadata={"name": name},
                            config=conf, weights=weights, sample_rate=RATE), allow_nan=False)
