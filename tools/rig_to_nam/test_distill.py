@@ -49,9 +49,18 @@ class TestRigToNam(unittest.TestCase):
             self.assertEqual(len(net.weights()), count)
             np.testing.assert_array_equal(net.weights(), np.array(doc["weights"], "f"))
             x = torch.linspace(-.2, .2, RATE + 37)
-            actual = render(net, x)
-            tail = render(net, x[-HISTORY - 37:])[-37:]
-            torch.testing.assert_close(actual[-37:], tail, atol=1e-5, rtol=1e-5)
+            # Compare the final float32 block with exactly its input window.
+            # Different convolution shapes can use different accumulation orders.
+            with torch.no_grad():
+                actual = render(net, x)
+                tail = net(x[-HISTORY - 37:].reshape(1, 1, -1)).flatten()
+                torch.testing.assert_close(actual[-37:], tail, atol=0, rtol=0)
+
+                # Check the whole splice against one continuous convolution.
+                net = net.double()
+                padded = torch.nn.functional.pad(x.double(), (HISTORY, 0))
+                whole = net(padded.reshape(1, 1, -1)).flatten()
+                torch.testing.assert_close(render(net, x.double()), whole, atol=1e-10, rtol=1e-10)
         self.assertEqual(HISTORY, 6346)
 
     def test_unsupported_variants(self):
