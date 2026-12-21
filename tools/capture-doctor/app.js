@@ -292,6 +292,12 @@ function setupSweep() {
   const notice = byId('notice')
   let inputs = [], example = false, revision = 0
 
+  function sweepHint() {
+    if (example) return 'Synthetic sweep. Clear it to use your own files.'
+    return inputs.length === 12
+      ? '12 takes loaded. To add another WAV, remove a take far from the setting you want to record.' : ''
+  }
+
   function invalidate() {
     ++revision
     byId('clear').hidden = !inputs.length
@@ -300,7 +306,7 @@ function setupSweep() {
     plan.disabled = inputs.length < 2
     headline.textContent = 'Next capture'
     reason.textContent = hint
-    notice.textContent = example ? 'Synthetic sweep. Clear it to use your own files.' : ''
+    notice.textContent = sweepHint()
     byId('evidence').hidden = true
   }
 
@@ -351,10 +357,15 @@ function setupSweep() {
     byId('sweep').requestSubmit()
   }
 
-  function showPlan({ points, next }) {
-    headline.textContent = next ? 'Record ' + knob.value.trim() + ' at ' + next.position.toFixed(1) : 'Range covered'
+  function showPlan({ points, next, viaNeighbors }) {
+    const middle = points[Math.floor(points.length / 2)].position.toFixed(1)
+    byId('alignment').textContent = 'Offsets in samples from ' + middle + '. ' + (viaNeighbors
+      ? 'Each correlation is with the next position toward ' + middle + '. Check timing across the sweep.'
+      : 'Correlations use the same reference.')
+    headline.textContent = next ? 'Record ' + knob.value.trim() + ' at ' + next.position.toFixed(1)
+      : 'Covered from ' + points[0].position.toFixed(1) + ' to ' + points.at(-1).position.toFixed(1)
     if (!next) {
-      reason.textContent = 'Every tenth between the lowest and highest takes is already recorded.'
+      reason.textContent = 'Every tenth in this interval is recorded. Add a take outside it to explore a wider range.'
     } else {
       const gap = next.left.toFixed(1) + ' and ' + next.right.toFixed(1)
       reason.textContent = next.witness
@@ -395,7 +406,7 @@ function setupSweep() {
       }
       if (run !== revision) return
       const result = Doctor.plan(tracks)
-      notice.textContent = example ? 'Synthetic sweep. Clear it to use your own files.' : ''
+      notice.textContent = sweepHint()
       showPlan(result)
     } catch (error) {
       if (run === revision) notice.textContent = error.message

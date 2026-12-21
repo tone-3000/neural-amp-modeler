@@ -215,4 +215,54 @@ test('invalid sweeps fail before recommending another position', () => {
   assert.throws(() => plan([low, { ...high, rate: 48000 }]), /sample rate/)
   assert.throws(() => plan([low, { ...high, samples: dry.slice(0, 22050) }]), /markers/)
   assert.throws(() => plan([low, { ...high, samples: dry.map((_,i) => .2 * Math.sin(i * .03)) }]), /Cannot align/)
+  const quiet = reamp(4, .0001, 0, .4)
+  assert.throws(() => plan([low, quiet, high]), /Position 4.0 is too quiet/)
+  quiet.samples[1000] = NaN
+  assert.throws(() => plan([low, quiet, high]), /Position 4.0 contains invalid samples/)
+  assert.throws(() => plan([low, { ...high, samples: null }]), /Position 8.0 needs/)
+})
+
+test('a dynamic riff can align from clean to saturated through verified neighbors', () => {
+  const rate = 44100
+  let seed = 41
+  const guitar = Float32Array.from({ length: 2 * rate }, (_,i) => {
+    const t = (i / rate) % .25
+    const phase = 2 * Math.PI * (82 + Math.floor(i / rate * 4) * 11) * t
+    seed = (1664525 * seed + 1013904223) >>> 0
+    const attack = (seed / 4294967296 - .5) * Math.exp(-t * 60)
+    const intensity = [.08, .1, 1, .05, .02, .08, .06, .04][Math.floor(i / rate * 4)]
+    return intensity * Math.exp(-t * 19) * (Math.sin(phase) + .3 * Math.sin(phase * 2.01) + attack)
+  })
+  const sweep = [.5, 3, 15, 80, 120, 200, 320].map((gain, i) => ({
+    position: i, rate, samples: guitar.map((_,j) => .45 * Math.tanh(gain * (guitar[j - 7 * i] || 0)))
+  }))
+  // The extreme is below the direct correlation limit. Compare and a
+  // two-take sweep must both refuse it without bridging recordings.
+  assert.throws(() => plan([sweep[0], sweep[3]]), /Cannot align/)
+  assert.throws(() => analyze({ gear: sweep[3], repeat: sweep[4], Lite: sweep[0] }), /Cannot align Lite/)
+  const result = plan(sweep)
+  assert.equal(result.viaNeighbors, true)
+  assert.deepEqual(result.points.map(p => p.offset), [-21, -14, -7, 0, 7, 14, 21])
+  assert.ok(result.points.every(p => p.similarity >= .75))
+  assert.equal(result.next.position, .5)
+  const unrelated = { ...sweep[6], samples: guitar.map((_,i) => .2 * Math.sin(i * .137)) }
+  assert.throws(() => plan([...sweep.slice(0, 6), unrelated]), /Cannot align Position 6.0/)
+})
+
+test('short pairwise delays cannot bypass the 100 ms cumulative limit', () => {
+  let seed = 41
+  const noise = Float32Array.from({ length: 44100 }, () =>
+    ((seed = (1664525 * seed + 1013904223) >>> 0) / 4294967296 - .5))
+  const takes = [0, 0, 0, 2200, 4500].map((lag, position) => ({
+    rate: 44100, position, samples: noise.map((_,j) => (noise[j - lag] || 0) * (.3 + position * .1))
+  }))
+  assert.throws(() => plan(takes), /Position 4.0 exceeds the alignment limit/)
+})
+
+test('a full sweep suggests an unrecorded setting inside its measured range', () => {
+  const takes = Array.from({ length: 12 }, (_,i) => reamp(i / 2, .5 + i * .01))
+  const result = plan(takes)
+  assert.equal(result.viaNeighbors, false)
+  assert.equal(result.next.position, .2)
+  assert.equal(result.points.length, 12)
 })

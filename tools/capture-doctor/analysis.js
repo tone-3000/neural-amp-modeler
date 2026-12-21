@@ -53,11 +53,12 @@ const Doctor = (() => {
   }
 
   // Spread the probes across the take. A regular stride can alias to silence.
-  function findLag(reference, signal, rate, count, label) {
+  function findLag(reference, signal, rate, count, label, near) {
     const limit = Math.round(rate * 0.1)
     const start = [], values = []
-    for (let k = 0; k < 768; ++k) {
-      const i = limit + Math.floor((count - 2 * limit) * (k + (k * .618034 % 1)) / 768)
+    const probes = near === undefined ? 768 : 32768
+    for (let k = 0; k < probes; ++k) {
+      const i = limit + Math.floor((count - 2 * limit) * (k + (k * .618034 % 1)) / probes)
       start.push(i)
       values.push(reference[i])
     }
@@ -66,7 +67,9 @@ const Doctor = (() => {
     const dc = mean(values)
     for (let k = 0; k < values.length; ++k) values[k] -= dc
     let best = -1, lag = 0
-    for (let d = -limit; d <= limit; d++) {
+    const first = near === undefined ? -limit : Math.max(-limit, near - 16)
+    const last = near === undefined ? limit : Math.min(limit, near + 16)
+    for (let d = first; d <= last; d++) {
       let dot = 0, norm = 0, sum = 0
       for (let k = 0; k < start.length; ++k) {
         const y = signal[start[k] + d]
@@ -91,40 +94,60 @@ const Doctor = (() => {
     return sum / samples.length
   }
 
-  function align(tracks, keys, reference = 0) {
-    const { rate, samples: anchor } = tracks[reference]
+  class LowCorrelation extends Error {}
+
+  function align(tracks, keys, reference = 0, neighbors = false) {
+    const { rate } = tracks[reference]
     if (tracks.some(t => t.rate !== rate)) throw Error('Export all takes at the same sample rate.')
     const count = Math.min(...tracks.map(t => t.samples.length))
     if (tracks.some(t => t.samples.length - count > rate * .2))
       throw Error('Use the same start and end markers on every track.')
-    const offsets = tracks.map((t, i) => i === reference ? 0 : findLag(anchor, t.samples, rate, count, keys[i]))
+    // On a retry, walk outwards from the middle. Accumulate pairwise delays
+    // in the original sample coordinates before taking one shared overlap.
+    const sources = tracks.map((_,i) => neighbors ? i + Math.sign(reference - i) : reference)
+    const offsets = tracks.map((t,i) => {
+      if (i === reference) return 0
+      const source = tracks[sources[i]].samples
+      const lag = findLag(source, t.samples, rate, count, keys[i])
+      // Use denser probes locally before summing delays along a chain.
+      return neighbors ? findLag(source, t.samples, rate, count, keys[i], lag) : lag
+    })
+    if (neighbors) {
+      for (let i = reference - 1; i >= 0; --i) offsets[i] += offsets[i + 1]
+      for (let i = reference + 1; i < tracks.length; ++i) offsets[i] += offsets[i - 1]
+      const outside = offsets.findIndex(d => Math.abs(d) >= Math.round(rate * .1))
+      if (outside >= 0) throw Error(keys[outside] + ' exceeds the alignment limit. Trim the leading silence.')
+    }
     const start = -Math.min(...offsets)
     const end = Math.min(...tracks.map((t, i) => t.samples.length - offsets[i]))
     const length = end - start
     // Use one mean per aligned overlap so neither windowing nor audition
     // changes the residual. Keep the original buffers for clipping checks.
-    const ref = anchor.subarray(start, end)
-    const refMean = mean(ref)
-    let refEnergy = 0
-    for (let j = 0; j < length; j++) refEnergy += (ref[j] - refMean) ** 2
-    if (refEnergy / length < 1e-10) throw Error(keys[reference] + ' is too quiet. Check the export.')
     const audio = tracks.map((t, i) => {
       const samples = t.samples.subarray(start + offsets[i], end + offsets[i])
-      const dc = i === reference ? refMean : mean(samples)
-      let energy = 0, dot = 0, peak = 0, rawPeak = 0
+      const dc = mean(samples)
+      let energy = 0, peak = 0, rawPeak = 0
       for (let j = 0; j < length; j++) {
-        const x = samples[j] - dc, y = ref[j] - refMean
+        const x = samples[j] - dc
         energy += x * x
-        dot += x * y
         peak = Math.max(peak, Math.abs(x))
         rawPeak = Math.max(rawPeak, Math.abs(samples[j]))
       }
       if (!Number.isFinite(energy) || energy / length < 1e-10)
         throw Error(keys[i] + ' is too quiet. Check the export.')
-      const similarity = dot / Math.sqrt(energy * refEnergy)
-      if (similarity < -0.5) throw Error(keys[i] + ' appears polarity inverted. Check the signal path.')
-      if (similarity < .55) throw Error('Cannot align ' + keys[i] + '. Check the same DI, clock and start markers.')
-      return { samples, dc, energy, rawPeak, peak, offset: offsets[i], similarity }
+      return { samples, dc, energy, rawPeak, peak, offset: offsets[i], similarity: 1 }
+    })
+    audio.forEach((take, i) => {
+      if (i === reference) return
+      const ref = audio[sources[i]]
+      let dot = 0
+      for (let j = 0; j < length; j++)
+        dot += (take.samples[j] - take.dc) * (ref.samples[j] - ref.dc)
+      take.similarity = dot / Math.sqrt(take.energy * ref.energy)
+      if (take.similarity < -.5) throw Error(keys[i] + ' appears polarity inverted. Check the signal path.')
+      if (take.similarity < (neighbors ? .75 : .55))
+        throw new LowCorrelation('Cannot align ' + keys[i] + (neighbors ? ' with ' + keys[sources[i]] : '') +
+          '. Check the same DI, clock and start markers.')
     })
     return { audio, start, rate }
   }
@@ -215,9 +238,34 @@ const Doctor = (() => {
     const ticks = tracks.map(t => t.position * 10)
     if (new Set(ticks).size !== ticks.length) throw Error('Use only one take per position.')
     const keys = tracks.map(t => 'Position ' + t.position.toFixed(1))
-    const { audio } = align(tracks, keys, Math.floor(tracks.length / 2))
-    const points = audio.map(({ samples, energy, rawPeak, offset, similarity }, i) => {
-      if (rawPeak >= .999) throw Error(keys[i] + ' reaches full scale. Re-record with headroom.')
+    // Reject bad input before lag estimation, especially a silent anchor
+    // that would otherwise make every other take look like the problem.
+    tracks.forEach(({ samples, rate }, i) => {
+      if (rate !== tracks[0].rate) throw Error(keys[i] + ' must use the same sample rate as ' + keys[0] + '.')
+      if (!(samples instanceof Float32Array) || !Number.isFinite(rate) || rate <= 0 ||
+          samples.length < rate || samples.length > rate * 60)
+        throw Error(keys[i] + ' needs a 1–60 second WAV. Check the export markers.')
+      let sum = 0, squares = 0
+      for (let j = 0; j < samples.length; ++j) {
+        const x = samples[j]
+        if (!Number.isFinite(x)) throw Error(keys[i] + ' contains invalid samples. Check the export.')
+        if (Math.abs(x) >= .999) throw Error(keys[i] + ' reaches full scale. Re-record with headroom.')
+        sum += x
+        squares += x * x
+      }
+      if (squares / samples.length - (sum / samples.length) ** 2 < 1e-8)
+        throw Error(keys[i] + ' is too quiet. Check the export.')
+    })
+    const reference = Math.floor(tracks.length / 2)
+    let audio, viaNeighbors = false
+    try {
+      audio = align(tracks, keys, reference).audio
+    } catch (error) {
+      if (!(error instanceof LowCorrelation) || tracks.length < 4) throw error
+      audio = align(tracks, keys, reference, true).audio
+      viaNeighbors = true
+    }
+    const points = audio.map(({ samples, energy, offset, similarity }, i) => {
       if (energy / samples.length < 1e-8) throw Error(keys[i] + ' is too quiet. Check the export.')
       for (let k = 0; k < i; ++k) {
         if (samples.every((x,j) => x === audio[k].samples[j]))
@@ -247,7 +295,7 @@ const Doctor = (() => {
           score, witness: score ? points[witness] : null }
       }
     }
-    return { points, next }
+    return { points, next, viaNeighbors }
   }
 
   return { readWav, maxBytes, analyze, loop, db, plan }
