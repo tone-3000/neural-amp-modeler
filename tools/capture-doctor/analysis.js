@@ -91,29 +91,26 @@ const Doctor = (() => {
     return sum / samples.length
   }
 
-  function analyze(takes) {
-    if (!takes.gear || !takes.repeat || !(takes.Lite || takes.Full))
-      throw Error('Choose both gear passes and at least one model render.')
-    const rate = takes.gear.rate
-    const keys = ['gear', 'repeat', 'Lite', 'Full'].filter(k => takes[k])
-    const tracks = keys.map(k => takes[k])
+  function align(tracks, keys, reference = 0) {
+    const { rate, samples: anchor } = tracks[reference]
     if (tracks.some(t => t.rate !== rate)) throw Error('Export all takes at the same sample rate.')
     const count = Math.min(...tracks.map(t => t.samples.length))
     if (tracks.some(t => t.samples.length - count > rate * .2))
       throw Error('Use the same start and end markers on every track.')
-    const offsets = tracks.map((t, i) => i ? findLag(takes.gear.samples, t.samples, rate, count, keys[i]) : 0)
+    const offsets = tracks.map((t, i) => i === reference ? 0 : findLag(anchor, t.samples, rate, count, keys[i]))
     const start = -Math.min(...offsets)
     const end = Math.min(...tracks.map((t, i) => t.samples.length - offsets[i]))
     const length = end - start
     // Use one mean per aligned overlap so neither windowing nor audition
     // changes the residual. Keep the original buffers for clipping checks.
-    const ref = takes.gear.samples.subarray(start, end)
+    const ref = anchor.subarray(start, end)
     const refMean = mean(ref)
-    const notes = []
-    let refEnergy
+    let refEnergy = 0
+    for (let j = 0; j < length; j++) refEnergy += (ref[j] - refMean) ** 2
+    if (refEnergy / length < 1e-10) throw Error(keys[reference] + ' is too quiet. Check the export.')
     const audio = tracks.map((t, i) => {
       const samples = t.samples.subarray(start + offsets[i], end + offsets[i])
-      const dc = i ? mean(samples) : refMean
+      const dc = i === reference ? refMean : mean(samples)
       let energy = 0, dot = 0, peak = 0, rawPeak = 0
       for (let j = 0; j < length; j++) {
         const x = samples[j] - dc, y = ref[j] - refMean
@@ -122,18 +119,29 @@ const Doctor = (() => {
         peak = Math.max(peak, Math.abs(x))
         rawPeak = Math.max(rawPeak, Math.abs(samples[j]))
       }
-      if (energy / length < 1e-10)
+      if (!Number.isFinite(energy) || energy / length < 1e-10)
         throw Error(keys[i] + ' is too quiet. Check the export.')
-      if (i === 0) refEnergy = energy
       const similarity = dot / Math.sqrt(energy * refEnergy)
-      if (i === 1 && similarity >= 1 - 1e-10)
-        throw Error('The gear takes are identical after matching. Reamp the same DI twice.')
       if (similarity < -0.5) throw Error(keys[i] + ' appears polarity inverted. Check the signal path.')
       if (similarity < .55) throw Error('Cannot align ' + keys[i] + '. Check the same DI, clock and start markers.')
-      if (rawPeak >= .999) notes.push(keys[i] + ' reaches full scale. Check for clipping.')
-      const gain = Math.sqrt(refEnergy / energy)
-      if (Math.abs(db(gain * gain)) > 6) notes.push(keys[i] + ' needs over 6 dB of trim. Check input levels.')
-      return { samples, dc, gain, peak, offset: offsets[i], similarity }
+      return { samples, dc, energy, rawPeak, peak, offset: offsets[i], similarity }
+    })
+    return { audio, start, rate }
+  }
+
+  function analyze(takes) {
+    if (!takes.gear || !takes.repeat || !(takes.Lite || takes.Full))
+      throw Error('Choose both gear passes and at least one model render.')
+    const keys = ['gear', 'repeat', 'Lite', 'Full'].filter(k => takes[k])
+    const { audio, start, rate } = align(keys.map(k => takes[k]), keys)
+    if (audio[1].similarity >= 1 - 1e-10)
+      throw Error('The gear takes are identical after matching. Reamp the same DI twice.')
+    const refEnergy = audio[0].energy
+    const notes = []
+    audio.forEach((take, i) => {
+      if (take.rawPeak >= .999) notes.push(keys[i] + ' reaches full scale. Check for clipping.')
+      take.gain = Math.sqrt(refEnergy / take.energy)
+      if (Math.abs(db(take.gain ** 2)) > 6) notes.push(keys[i] + ' needs over 6 dB of trim. Check input levels.')
     })
     // Both models use the exact same reference, repeat, trims and time range.
     return keys.slice(2).map((label, i) => measure(label, [audio[0], audio[1], audio[i + 2]],
@@ -185,7 +193,64 @@ const Doctor = (() => {
       (x, j) => (x - dc) * scale * gain * Math.min(1, j / (.01 * rate), (n - 1 - j) / (.01 * rate))))
   }
 
-  return { readWav, maxBytes, analyze, loop, db }
+  // Hold out one measured position. Interpolate the actual waveforms in
+  // proportion to dial distance, preserving any change in output level.
+  function heldOutError(left, target, right, fraction) {
+    let error = 0
+    for (let j = 0; j < target.samples.length; ++j) {
+      const a = left.samples[j] - left.dc
+      const b = right.samples[j] - right.dc
+      const predicted = a + fraction * (b - a)
+      error += (predicted - (target.samples[j] - target.dc)) ** 2
+    }
+    return error / target.energy
+  }
+
+  function plan(takes) {
+    if (takes.length < 2 || takes.length > 12) throw Error('Choose 2 to 12 reamps.')
+    if (takes.some(({ position }) => !Number.isFinite(position) || position < 0 ||
+      position > 10 || !Number.isInteger(position * 10)))
+      throw Error('Enter every position from 0 to 10 in steps of 0.1.')
+    const tracks = takes.slice().sort((a,b) => a.position - b.position)
+    const ticks = tracks.map(t => t.position * 10)
+    if (new Set(ticks).size !== ticks.length) throw Error('Use only one take per position.')
+    const keys = tracks.map(t => 'Position ' + t.position.toFixed(1))
+    const { audio } = align(tracks, keys, Math.floor(tracks.length / 2))
+    const points = audio.map(({ samples, energy, rawPeak, offset, similarity }, i) => {
+      if (rawPeak >= .999) throw Error(keys[i] + ' reaches full scale. Re-record with headroom.')
+      if (energy / samples.length < 1e-8) throw Error(keys[i] + ' is too quiet. Check the export.')
+      for (let k = 0; k < i; ++k) {
+        if (samples.every((x,j) => x === audio[k].samples[j]))
+          throw Error(keys[i] + ' duplicates ' + keys[k] + '. Record each setting separately.')
+      }
+      return { position: tracks[i].position, offset, similarity, error: null }
+    })
+
+    // For a locally quadratic response the interpolation residual scales
+    // with the product of distances to the two bracketing positions.
+    const curvature = ticks.map((x, i) => {
+      if (!i || i === ticks.length - 1) return 0
+      const left = x - ticks[i - 1], right = ticks[i + 1] - x
+      const ratio = heldOutError(audio[i - 1], audio[i], audio[i + 1], left / (left + right))
+      points[i].error = db(ratio)
+      return ratio < 1e-8 ? 0 : Math.sqrt(ratio) / (left * right)
+    })
+    let next = null
+    for (let i = 1; i < ticks.length; ++i) {
+      const a = ticks[i - 1], b = ticks[i]
+      if (b - a < 2) continue
+      const mid = Math.floor((a + b) / 2)
+      const witness = curvature[i - 1] >= curvature[i] ? i - 1 : i
+      const score = curvature[witness] * (mid - a) * (b - mid)
+      if (!next || score > next.score || (score === next.score && b - a > next.width)) {
+        next = { position: mid / 10, left: a / 10, right: b / 10, width: b - a,
+          score, witness: score ? points[witness] : null }
+      }
+    }
+    return { points, next }
+  }
+
+  return { readWav, maxBytes, analyze, loop, db, plan }
 })()
 
 if (typeof module !== 'undefined') module.exports = Doctor

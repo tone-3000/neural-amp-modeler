@@ -1,7 +1,7 @@
 'use strict'
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { readWav, analyze, loop } = require('./analysis.js')
+const { readWav, analyze, loop, plan } = require('./analysis.js')
 
 function wav(bits, floating = false, extended = false) {
   const size = extended ? 68 : 44
@@ -157,4 +157,62 @@ test('different DC offsets preserve real errors, delay estimates and original pe
   assert.ok(Math.abs((lite.picks[0].i + lite.start) / lite.rate - 2) < .01)
   assert.equal(full.picks.length, 0)
   assert.ok(full.notes.some(s => s.includes('Full reaches full scale')))
+})
+
+const dry = fixture(44100).gear.samples.subarray(0, 44100)
+function reamp(position, level, delay = 0, bias = 0) {
+  const samples = Float32Array.from(dry, (_,i) => (dry[i - delay] || 0) * level + bias)
+  return { position, rate: 44100, samples }
+}
+
+test('a measured bend outranks a wider gap, preserving level, delay and unequal spacing', () => {
+  const takes = [reamp(0, .25, -31), reamp(4, .35, 7, .07), reamp(6, .45),
+    reamp(8, .8, 41), reamp(10, .9, -50, -.12)]
+  const result = plan(takes)
+  assert.deepEqual(result, plan(takes.reverse()))
+  assert.deepEqual(result.points.map(p => p.offset), [-31, 7, 0, 41, -50])
+  assert.equal(result.points[0].error, null)
+  assert.equal(result.points.at(-1).error, null)
+  const expected = 20 * Math.log10(((.25 + .45 * 2) / 3 - .35) / .35)
+  assert.ok(Math.abs(result.points[1].error - expected) < .001)
+  assert.equal(result.next.witness.position, 6)
+  assert.equal(result.next.position, 5)
+  assert.deepEqual([result.next.left, result.next.right], [4, 6])
+  // Same positions, a level response that varies linearly across the sweep.
+  const linear = plan(takes.map(t => reamp(t.position, .25 + t.position * .05)))
+  assert.equal(linear.next.position, 2)
+  assert.equal(linear.next.witness, null)
+})
+
+test('waveform changes matter even when the signal level stays similar', () => {
+  const takes = [1, 4, 6, 8, 10].map(x => reamp(x, .8 + x * .001))
+  takes[2].samples = takes[2].samples.map((x, i) => x + .04 * Math.sin(i * .123))
+  const result = plan(takes)
+  assert.ok(result.points[2].error > -20)
+  assert.equal(result.next.witness.position, 6)
+  assert.equal(result.next.position, 5)
+})
+
+test('two positions give a midpoint only, including odd gaps and exhausted resolution', () => {
+  const result = plan([reamp(1.2, .5), reamp(4.5, 1)])
+  assert.equal(result.next.position, 2.8)
+  assert.equal(result.next.witness, null)
+  assert.ok(result.points.every(p => p.error === null))
+  assert.equal(plan([reamp(7.8, .5), reamp(7.9, 1)]).next, null)
+})
+
+test('invalid sweeps fail before recommending another position', () => {
+  const low = reamp(0, .4), high = reamp(8, .9)
+  assert.throws(() => plan([low]), /2 to 12/)
+  assert.throws(() => plan(Array(13).fill(low)), /2 to 12/)
+  for (const position of [-1, 10.1, 1.01, NaN, undefined, null, '1'])
+    assert.throws(() => plan([low, { ...high, position }]), /position/)
+  assert.throws(() => plan([low, { ...high, position: 0 }]), /one take per position/)
+  assert.throws(() => plan([low, high, reamp(10, .4, 18)]), /duplicates/)
+  assert.throws(() => plan([low, reamp(7, 0)]), /quiet/)
+  assert.throws(() => plan([low, reamp(7, 3)]), /full scale/)
+  assert.throws(() => plan([low, reamp(7, -.5)]), /polarity/)
+  assert.throws(() => plan([low, { ...high, rate: 48000 }]), /sample rate/)
+  assert.throws(() => plan([low, { ...high, samples: dry.slice(0, 22050) }]), /markers/)
+  assert.throws(() => plan([low, { ...high, samples: dry.map((_,i) => .2 * Math.sin(i * .03)) }]), /Cannot align/)
 })

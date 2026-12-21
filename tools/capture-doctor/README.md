@@ -23,6 +23,20 @@ Match the input level, cabinet, clock and sample rate. Disable extra effects on 
 
 Choose or drop one mono WAV per slot, then press **Compare takes**. Files can be 1–60 seconds each, up to 24 MiB. Use 44.1, 48, 88.2 or 96 kHz with 16/24/32-bit PCM or 32-bit float samples.
 
+## Plan the next knob setting
+
+Open **Smart Capture** and choose **Try a sweep** for a synthetic example. For a real session, clear the example and follow these steps.
+
+1. Pick one knob, such as Gain. Reamp one short DI at the lowest and highest settings you want to explore. Keep the amp, other knobs, cabinet, mic and interface gain fixed. Export the same time range each time, using the WAV requirements above. Leave headroom and disable normalization.
+2. Name the knob, choose **Add WAVs** and enter each measured position on a 0–10 scale in tenths. Use 2–12 distinct takes. Choose **Find next setting**. With only two takes, the suggestion splits the gap.
+3. Set the knob to the recommended value and reamp the same DI. Add the new WAV, enter its actual position and run the check again. The tool stays inside the measured range and stops when every tenth is filled. Clear the sweep before changing amps or controls.
+
+Smart Capture aligns all reamps to the middle take in dial order, removes DC over the shared overlap and preserves level differences. For each interior position it leaves out that recording, linearly interpolates its two neighbors sample by sample using their dial distances, then measures the prediction error energy relative to the omitted recording in dB. For example, the prediction at 4 between 0 and 6 uses one third of the recording at 0 and two thirds of the recording at 6. Endpoints have no held-out error.
+
+The recommendation estimates where another take may help most. Under a local quadratic approximation, the RMS error scales with the product of the distances to the two neighbors. For each open gap, the tool divides each available endpoint's relative RMS error by its original distance product, takes the larger value and multiplies by the new midpoint's distance product. It ranks these estimates, rounding midpoint ties down to the nearest tenth. Errors below −80 dB contribute zero. Ties favor wider gaps, then lower settings. Without usable errors this simply splits the widest gap.
+
+Only the held-out errors are measured. A new setting can behave differently from the estimate. Timing drift, noise and gain changes elsewhere in the rig can dominate this test. Recheck a surprising take before recording more. The tool cannot verify that the amp or DI stayed the same, predict a trained model's quality or account for interactions between multiple controls.
+
 ## Read the result
 
 - **Blue** shows how much the hardware differed between passes. **Yellow** shows the model's difference from the first hardware pass. A higher point means a larger difference. Values are relative to the gear signal, so −40 dB is a smaller error than −20 dB.
@@ -39,4 +53,4 @@ Half-second windows advance every 250 ms, with a final window ending at the last
 
 ## Run the deterministic checks
 
-From the repository root with Node.js 20 or newer, run `node --test tools/capture-doctor/analysis.test.cjs`. No packages are required. The tests cover WAV decoding, delay and gain recovery, local differences, noisy repeats, loop alignment and invalid inputs.
+From the repository root with Node.js 20 or newer, run `node --test tools/capture-doctor/analysis.test.cjs`. No packages are required. The tests cover WAV decoding, delay and gain recovery, local differences, noisy repeats, loop alignment, held-out errors, dial recommendations and invalid inputs.

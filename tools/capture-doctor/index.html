@@ -73,6 +73,39 @@
         <p id="stats"></p>
       </details>
     </section>
+    <details id="smart">
+      <summary><strong>Smart Capture</strong> · Find the next knob setting</summary>
+      <p>Reamp the same DI at different settings of one knob. Keep the amp, other controls and recording gain fixed.
+        Use 2–12 mono WAVs, each 1–60 seconds. Enter positions on a 0–10 scale in steps of 0.1.</p>
+      <div class="grid">
+        <form id="sweep">
+          <div class="row">
+            <label>Knob <input id="knob" value="Gain" maxlength="24" required pattern=".*\S.*"></label>
+            <button type="button" id="example">Try a sweep</button>
+            <button type="button" id="clear" hidden>Clear sweep</button>
+          </div>
+          <div id="takes"></div>
+          <div class="row controls">
+            <label class="file" id="add"><span>Add WAVs</span>
+              <input type="file" id="wavs" multiple accept=".wav" aria-label="Add sweep WAVs"></label>
+            <button class="primary" id="plan" disabled>Find next setting</button>
+          </div>
+          <p role="status" id="notice"></p>
+        </form>
+        <section class="deck" aria-live="polite">
+          <h3 id="recommendation">Next capture</h3>
+          <p id="reason">With two takes, start halfway between them. With three or more, check where the measured sound is hardest to interpolate.</p>
+          <div id="evidence" hidden>
+            <table>
+              <thead><tr><th>Dial</th><th>Offset</th><th>Correlation</th><th>Held out</th></tr></thead>
+              <tbody id="measurements"></tbody>
+            </table>
+            <p>Offsets in samples. Higher error in dB means a worse prediction from the two neighbors. Endpoints have no test.</p>
+            <p>Noise and timing drift can raise the error. The estimate guides sampling. Model accuracy requires a separate check.</p>
+          </div>
+        </section>
+      </div>
+    </details>
     <details>
       <summary>Recording tips and limits</summary>
       <p>Choose a riff you kept out of training. Include quiet notes and hard attacks.

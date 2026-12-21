@@ -282,3 +282,127 @@ byId('reveal').onclick = () => {
   byId('reveal').textContent = 'Shuffle'
 }
 window.onpagehide = stop
+
+// Keep the sweep separate from the comparison, including demo files and
+// pending reads. Only the File objects survive a real sweep calculation.
+function setupSweep() {
+  const knob = byId('knob'), add = byId('add'), plan = byId('plan')
+  const headline = byId('recommendation'), reason = byId('reason')
+  const hint = reason.textContent
+  const notice = byId('notice')
+  let inputs = [], example = false, revision = 0
+
+  function invalidate() {
+    ++revision
+    byId('clear').hidden = !inputs.length
+    byId('example').hidden = !!inputs.length
+    add.hidden = example || inputs.length === 12
+    plan.disabled = inputs.length < 2
+    headline.textContent = 'Next capture'
+    reason.textContent = hint
+    notice.textContent = example ? 'Synthetic sweep. Clear it to use your own files.' : ''
+    byId('evidence').hidden = true
+  }
+
+  function append(file, position) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    row.innerHTML = '<label><span></span><input type="number" required min="0" max="10" step="0.1" placeholder="0–10"></label>' +
+      '<button type="button">×</button>'
+    const input = row.querySelector('input'), remove = row.querySelector('button')
+    row.querySelector('span').textContent = file.name
+    row.title = file.name
+    if (position !== undefined) input.value = position
+    remove.setAttribute('aria-label', 'Remove ' + file.name)
+    remove.onclick = () => {
+      inputs = inputs.filter(item => item.input !== input)
+      if (!inputs.length) example = false
+      row.remove()
+      invalidate()
+    }
+    inputs.push({ input, file })
+    byId('takes').append(row)
+  }
+
+  byId('clear').onclick = () => {
+    inputs = []
+    example = false
+    byId('takes').replaceChildren()
+    invalidate()
+  }
+  byId('wavs').onchange = e => {
+    const files = Array.from(e.target.files)
+    e.target.value = ''
+    invalidate()
+    if (inputs.length + files.length > 12) {
+      notice.textContent = 'Add up to 12 reamps in total.'
+      return
+    }
+    for (const file of files) append(file)
+    invalidate()
+  }
+  byId('example').onclick = () => {
+    example = true
+    const { samples, rate } = demoTakes().gear
+    for (const [position, drive] of [[0, .5], [4, .7], [6, .9], [8, 1.75], [10, 2]]) {
+      append({ name: 'Synthetic ' + position, rate, samples: samples.map(x => .6 * Math.tanh(x * drive)) }, position)
+    }
+    invalidate()
+    byId('sweep').requestSubmit()
+  }
+
+  function showPlan({ points, next }) {
+    headline.textContent = next ? 'Record ' + knob.value.trim() + ' at ' + next.position.toFixed(1) : 'Range covered'
+    if (!next) {
+      reason.textContent = 'Every tenth between the lowest and highest takes is already recorded.'
+    } else {
+      const gap = next.left.toFixed(1) + ' and ' + next.right.toFixed(1)
+      reason.textContent = next.witness
+        ? 'The highest estimated midpoint error is between ' + gap + '. Holding out ' +
+          next.witness.position.toFixed(1) + ' gave ' + db(next.witness.error) + ' of measured error.'
+        : 'Split the widest gap between ' + gap + '. ' + (points.length === 2
+          ? 'Two takes cannot measure interpolation error yet.' : 'No open gap has a neighboring error above −80 dB.')
+    }
+    byId('measurements').replaceChildren(...points.map(point => {
+      const row = document.createElement('tr')
+      for (const text of [point.position.toFixed(1), point.offset, point.similarity.toFixed(3),
+        point.error === null ? '—' : db(point.error)]) row.insertCell().textContent = text
+      return row
+    }))
+    byId('evidence').hidden = false
+    headline.scrollIntoView({ block: 'nearest' })
+  }
+
+  byId('sweep').oninput = invalidate
+  byId('sweep').onsubmit = async e => {
+    e.preventDefault()
+    invalidate()
+    const run = revision
+    plan.disabled = true
+    notice.textContent = 'Aligning reamps…'
+    try {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      const tracks = []
+      for (const { input, file } of inputs) {
+        if (run !== revision) return
+        try {
+          if (file.size > Doctor.maxBytes) throw Error('File exceeds 24 MiB.')
+          const track = example ? file : Doctor.readWav(await file.arrayBuffer())
+          tracks.push({ ...track, position: input.valueAsNumber })
+        } catch (error) {
+          throw Error(file.name + ' · ' + error.message)
+        }
+      }
+      if (run !== revision) return
+      const result = Doctor.plan(tracks)
+      notice.textContent = example ? 'Synthetic sweep. Clear it to use your own files.' : ''
+      showPlan(result)
+    } catch (error) {
+      if (run === revision) notice.textContent = error.message
+    } finally {
+      if (run === revision) plan.disabled = false
+    }
+  }
+}
+
+setupSweep()
