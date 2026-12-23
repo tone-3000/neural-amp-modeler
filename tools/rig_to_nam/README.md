@@ -4,7 +4,7 @@ Use this offline tool when your pedal can play one A2 Lite model but your sound 
 
 ## Try it
 
-Run from the trainer repository root in an isolated Python environment. You can supply your own captures and IR. For the examples and tests, put [the plugin sources](https://github.com/tone-3000/tone3000-plugin/tree/39e00606870ef0532c8020a029fde9e1d922106f) in a sibling folder named `tone3000-plugin`. The tests also accept `T3K_FIXTURES` pointing to its `test/files` directory. The reference run used Python 3.12, PyTorch 2.7.1, NumPy and SciPy. Training works on CPU. With a CUDA build of PyTorch and a compatible GPU, add `--cuda-graph` to lower the cost of the repeated training steps.
+Run from the trainer repository root in an isolated Python environment. You can supply your own captures and IR. For the examples and tests, put [the plugin sources](https://github.com/tone-3000/tone3000-plugin/tree/39e00606870ef0532c8020a029fde9e1d922106f) in a sibling folder named `tone3000-plugin`. The tests also accept `T3K_FIXTURES` pointing to its `test/files` directory. Without these files, the tests are skipped. The reference run used Python 3.12, PyTorch 2.7.1, NumPy and SciPy. Training works on CPU. With a CUDA build of PyTorch and a compatible GPU, add `--cuda-graph` to lower the cost of the repeated training steps.
 
 ```sh
 python -m pip install numpy scipy torch

@@ -32,7 +32,7 @@ class TestRigToNam(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not AMP.exists():
-            raise FileNotFoundError("Set T3K_FIXTURES to the plugin test/files directory. See README.md.")
+            raise unittest.SkipTest("Set T3K_FIXTURES to the plugin test/files directory. See README.md.")
         torch.set_num_threads(2)
 
     def test_frozen_scale_survives_float_rounding(self):
