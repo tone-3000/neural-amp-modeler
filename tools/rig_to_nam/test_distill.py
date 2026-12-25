@@ -169,6 +169,16 @@ class TestRigToNam(unittest.TestCase):
         expected = render(Net(second), render(Net(first), x) * .1) * .5
         torch.testing.assert_close(teacher([first, second, ir], x, -20.), expected)
 
+    def test_missing_proof_parent_is_rejected_before_loading_the_rig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = Namespace(output=root / "export.nam", proof=root / "missing" / "proof",
+                             stages=[AMP], steps=0, seed=5, max_esr=.01, di=None, teacher=None)
+            with patch("distill.chain", side_effect=AssertionError("started loading the rig")):
+                with self.assertRaisesRegex(ValueError, "proof directory"):
+                    run(args)
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_printed_pair_fails_closed_and_exports_one_wave_net(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)

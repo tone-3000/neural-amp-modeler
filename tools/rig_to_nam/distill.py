@@ -276,8 +276,9 @@ def evaluate(encoded, source, target, threshold):
 def run(args):
     if args.output.suffix.lower() != ".nam" or args.output.exists() or not args.output.parent.is_dir():
         raise ValueError("Choose a new .nam output path.")
-    if args.proof and (args.proof.exists() or args.proof.resolve() == args.output.resolve()):
-        raise ValueError("Choose a new proof directory.")
+    if args.proof and (args.proof.exists() or not args.proof.parent.is_dir()
+                       or args.proof.resolve() == args.output.resolve()):
+        raise ValueError("Choose a new proof directory inside an existing folder.")
     if not (0 <= args.steps <= 100000 and 0 <= args.max_esr <= .25):
         raise ValueError("Use 0–100000 steps and a maximum ESR between 0 and 0.25.")
     if args.teacher and (not args.di or len(args.stages) != 1 or args.stages[0].suffix.lower() != ".nam"):
