@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rig to NAM · Listen</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101113;color:#fafaf9;font:16px/1.5 system-ui,sans-serif;display:grid;min-height:100svh;place-items:center}
+main{width:min(94%,680px);padding:clamp(18px,4vw,36px);background:#191a1d;border:1px solid #37383c;border-radius:20px}
+h1{font-size:clamp(25px,5vw,36px);line-height:1.15;letter-spacing:-.03em;margin:12px 0}
+p{color:#c6c7cb;margin:12px 0}
+small{font-size:12px;letter-spacing:.13em;color:#ffca66;font-weight:700}
+canvas{display:block;width:100%;height:100px;margin:26px 0 16px}
+div{display:flex;gap:8px;flex-wrap:wrap}
+button{color:inherit;background:#26272a;min-height:48px;flex:1 1 124px;font:600 15px system-ui;border-radius:10px;border:1px solid #414246;cursor:pointer}
+button[aria-pressed=true]{color:#ffcf74;background:#372d1c;border-color:#dea646}
+button:focus-visible{outline:2px solid white;outline-offset:2px}
+#play{background:#ffcb6b;color:#151619;border:0}
+hr{border:0;border-top:1px solid #393a40;margin:24px 0 16px}
+footer{color:#c6c7cb;font-variant-numeric:tabular-nums;font-size:14px}
+@media(max-width:510px){#play{flex-basis:100%}}
+</style>
+<main>
+<small>RIG TO NAM &nbsp; / &nbsp; A2 LITE</small>
+<h1>Can you hear the difference?</h1>
+<p>Switch between the rig and one model over the same @SECONDS@ seconds. Training never used this excerpt. Both play at the same reduced gain.</p>
+<canvas width="1120" height="200" aria-label="Reference signal and playhead"></canvas>
+<div>
+<button id="play">Play loop</button>
+<button aria-pressed="true" id="a">Original rig</button>
+<button aria-pressed="false" id="b">One NAM</button>
+</div>
+<p role="status">@STATUS@.</p>
+<hr>
+<footer>Waveform error (ESR) &nbsp; <strong>@ESR@</strong> &nbsp; / &nbsp; limit @LIMIT@<br>
+Lower is closer. A low score cannot guarantee a good match on a different riff.</footer>
+</main>
+<script>
+const samples = ['@AUDIO_A@', '@AUDIO_B@'].map(s => new Float32Array(Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer))
+const canvas = document.querySelector('canvas'), pen = canvas.getContext('2d')
+const play = document.querySelector('#play'), buttons = [...document.querySelectorAll('[aria-pressed]')]
+const peaks = Array.from({length: 140}, (_, i) => {
+  const size = samples[0].length / 140
+  let peak = 0
+  for (let j = Math.floor(size*i); j < Math.floor(size*(i+1)); ++j) peak = Math.max(peak, Math.abs(samples[0][j]))
+  return peak
+})
+const scale = 95 / Math.max(1e-8, ...peaks)
+let ctx, gains, start, frame, selected = 0
+function paint(){
+  const pos = ctx ? ((ctx.currentTime - start) * 48000 / samples[0].length) % 1 : 0
+  pen.clearRect(0,0,1120,200)
+  peaks.forEach((v,i) => {
+    pen.fillStyle = i / 140 < pos ? '#ffca66' : '#9a9da7'
+    const h = Math.max(2, v*scale)
+    pen.fillRect(8*i,100-h,5,h*2)
+  })
+  if (ctx) frame = requestAnimationFrame(paint)
+}
+buttons.forEach((el,i) => el.onclick = () => {
+  selected = i
+  buttons.forEach((btn,j) => {
+    btn.setAttribute('aria-pressed',String(i===j))
+    if (gains) gains[j].gain.setTargetAtTime(i===j ? 1 : 0, ctx.currentTime, .005)
+  })
+})
+function stop(){
+  if (ctx) ctx.close()
+  ctx = gains = undefined
+  cancelAnimationFrame(frame)
+  play.textContent = 'Play loop'
+  paint()
+}
+play.onclick = async () => {
+  if (ctx) return stop()
+  play.disabled = true
+  try {
+    const current = ctx = new AudioContext()
+    await current.resume()
+    if (current !== ctx) return
+    const sources = samples.map(data => {
+      const node = ctx.createBufferSource()
+      node.buffer = ctx.createBuffer(1,data.length,48000)
+      node.buffer.copyToChannel(data,0)
+      node.loop = true
+      return node
+    })
+    gains = sources.map((node,i) => {
+      const gain = ctx.createGain()
+      gain.gain.value = i===selected ? 1 : 0
+      node.connect(gain).connect(ctx.destination)
+      return gain
+    })
+    start = ctx.currentTime + .03
+    sources.forEach(node => node.start(start))
+    play.textContent = 'Stop'
+    paint()
+  } catch {
+    stop()
+    document.querySelector('[role=status]').textContent = 'Playback unavailable. Compare reference.wav and candidate.wav in an audio editor.'
+  } finally { play.disabled = false }
+}
+window.addEventListener('pagehide',stop)
+paint()
+</script>
+</html>
